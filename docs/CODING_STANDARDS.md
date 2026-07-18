@@ -64,7 +64,7 @@ Don't abstract on the first occurrence. Duplicate up to two times; the third tim
 
 - Paginate every list endpoint (default 10, max 100).
 - `placeholderData: keepPreviousData` for paginated queries on the frontend.
-- `.lean()` for read-only Mongoose queries; explicit indexes for every field queried directly (`sessionId`, `interviewId`, `status`).
+- `.lean()` for read-only Mongoose queries; explicit indexes for every field queried directly (`userId`, `email`, `interviewId`, `status`).
 - Memoize only for measured problems, not preemptively.
 
 ## 11. Accessibility

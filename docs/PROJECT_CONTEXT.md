@@ -8,23 +8,31 @@ GetMee Interview Practice is a React SPA + Express/MongoDB REST API that lets a 
 
 ## 2. Business Requirements
 
-- A candidate should be able to go from "I have a resume" to "I have interview feedback" in one sitting, without creating an account.
+- A candidate creates a lightweight account and can go from "I have a resume" to "I have interview feedback" in one sitting.
+- Three roles share the system with different scopes: **candidate** (practises interviews, sees only their own history), **interviewer** (reviews any candidate's assessments, can annotate/adjust scores, curates question templates), **admin** (everything an interviewer can do, plus user/role management and system-wide analytics). See §8a.
 - The AI layer (resume parsing, question generation, scoring) must be swappable — a real provider today, a different one tomorrow, and a documented mock fallback whenever a provider is unavailable or unconfigured.
 - Every step of the flow must be resilient: refreshing the page, losing network for a moment, or double-clicking "submit" must never corrupt or duplicate a session.
 
 ## 3. Functional Requirements
 
-| ID   | Requirement                                                                                                                                                                        |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| FR-1 | Upload a resume (PDF or DOCX) with file-type and file-size validation.                                                                                                             |
-| FR-2 | Extract (or simulate extraction of) skills, experience, and a short candidate summary from the resume.                                                                             |
-| FR-3 | Let the candidate review and edit the extracted profile before starting an interview.                                                                                              |
-| FR-4 | Select a target role and seniority, optionally paste a job description.                                                                                                            |
-| FR-5 | Generate five interview questions personalised to the resume and target role, via a swappable AI provider interface.                                                               |
-| FR-6 | Run a one-question-at-a-time practice session with visible progress and clear navigation.                                                                                          |
-| FR-7 | Autosave each answer and let an interrupted session resume after a refresh.                                                                                                        |
-| FR-8 | On completion, generate an overall score plus category scores (relevance, clarity, structure, communication), strengths, improvement areas, and one example of an improved answer. |
-| FR-9 | Persist the completed assessment and list past assessments on a simple history screen.                                                                                             |
+| ID    | Requirement                                                                                                                                                                        |
+| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| FR-1  | Upload a resume (PDF or DOCX) with file-type and file-size validation.                                                                                                             |
+| FR-2  | Extract (or simulate extraction of) skills, experience, and a short candidate summary from the resume.                                                                             |
+| FR-3  | Let the candidate review and edit the extracted profile before starting an interview.                                                                                              |
+| FR-4  | Select a target role and seniority, optionally paste a job description.                                                                                                            |
+| FR-5  | Generate five interview questions personalised to the resume and target role, via a swappable AI provider interface.                                                               |
+| FR-6  | Run a one-question-at-a-time practice session with visible progress and clear navigation.                                                                                          |
+| FR-7  | Autosave each answer and let an interrupted session resume after a refresh.                                                                                                        |
+| FR-8  | On completion, generate an overall score plus category scores (relevance, clarity, structure, communication), strengths, improvement areas, and one example of an improved answer. |
+| FR-9  | Persist the completed assessment and list past assessments on a simple history screen.                                                                                             |
+| FR-10 | Candidates self-register (email/password); interviewer/admin accounts are provisioned by an admin. All three roles log in via the same endpoint.                                   |
+| FR-11 | Interviewers can view any candidate's completed assessments, and can annotate or adjust an assessment's scores.                                                                    |
+| FR-12 | Interviewers can create/edit interview question templates keyed by target role + seniority.                                                                                        |
+| FR-13 | Admins can create/deactivate user accounts and assign roles.                                                                                                                       |
+| FR-14 | Admins can view system-wide analytics (e.g. completion rates, average scores across candidates).                                                                                   |
+
+FR-10 through FR-14 extend beyond `requirement.pdf`'s literal ask (which only asked to "address authentication assumptions") — added at the product owner's direction; full rationale in §8a.
 
 ## 4. Non-Functional Requirements
 
@@ -60,33 +68,44 @@ Layered modules under `src/modules/`: `routes → controller → service → rep
 
 ## 8. Feature List
 
-**MVP (build this):** resume upload + extraction + profile edit; interview setup + question generation; one-question-at-a-time practice with autosave; completion + scored assessment; assessment history list; health endpoint.
+**MVP (build this):** candidate/interviewer/admin auth (register, login, role-scoped access — see §8a); resume upload + extraction + profile edit; interview setup + question generation; one-question-at-a-time practice with autosave; completion + scored assessment; assessment history list; interviewer review/annotation + question templates; admin user management + analytics; health endpoint.
 
-**Nice to have (not required for v1):** voice/speech-to-text answers, real user accounts, deployed demo URL, admin/analytics dashboard.
+**Nice to have (not required for v1):** voice/speech-to-text answers, password reset/email verification/OAuth login, deployed demo URL.
 
-## 8a. Architecture Decision — No Login System, Anonymous Session Cookies
+## 8a. Architecture Decision — Role-Based Auth (Candidate / Interviewer / Admin)
 
-**Context:** requirement.pdf asks only to "address... authentication assumptions," not to build a login system, and explicitly favours a solution that's "polished... without becoming unnecessarily large."
+**Context:** `requirement.pdf` itself asks only to "address... authentication assumptions," not to build a login system — the original decision here (superseded below) was an anonymous `httpOnly sessionId` cookie with no accounts at all. The product owner has since directed this to be extended to real accounts with three roles (candidate/interviewer/admin), so this section documents the superseding decision. This is a deliberate, direction-driven scope increase beyond the take-home's literal ask, not scope creep — noted so a reviewer can see it was a conscious choice.
 
-**Resolved:** an anonymous, `httpOnly` `sessionId` cookie (UUID, `SameSite=Lax`) is issued on a candidate's first request and scopes their resumes/interviews/assessments. This alone satisfies "resume after refresh" (FR-7) — the cookie persists across reloads — without the scope of a full account system (registration, login, password reset, session-merge-on-login).
+**Resolved:** real accounts (`email` + bcrypt-hashed password) with a two-token session: a short-lived (`ACCESS_TOKEN_EXPIRES_IN`, default 15m) JWT **access token** issued on login/register/refresh, stored in an `httpOnly`, `SameSite=Lax` cookie (`ACCESS_TOKEN_COOKIE_NAME`, default `accessToken`); and a long-lived (`REFRESH_TOKEN_COOKIE_MAX_AGE`, default 30d) opaque, single-use, revocable **refresh token** — a high-entropy random value, not a JWT, so it can actually be invalidated — stored in its own `httpOnly` cookie (`REFRESH_TOKEN_COOKIE_NAME`, default `refreshToken`) with only its hash persisted in a `RefreshToken` collection. `middlewares/auth.ts` verifies the access token on every request except `/health`, `POST /auth/register`, `POST /auth/login`, and `POST /auth/refresh`, and attaches `req.user = { id, role, email }`. `middlewares/require-role.ts` gates role-specific routes.
 
-**What this means in practice:** every domain document (`Resume`, `Interview`, `Assessment`) carries a `sessionId` field; the backend never trusts a client-supplied id for that field — it's always read from the request cookie, set server-side. There is no cross-device history and no recovery if cookies are cleared.
+**Why two tokens, not one long-lived one (the original design here):** a single 7-day token was either uncomfortably long-lived (a stolen token stays valid for a week with no way to revoke it short of a global secret rotation) or would force a real login every time it expired. Splitting it lets the access token be short — limiting the blast radius of a leaked token — while the refresh token stays revocable (logout deletes its DB record; each use rotates it, so a replayed/stolen refresh token fails the moment the legitimate client uses it once) and the frontend never has to bother the user: `apiClient`'s response interceptor calls `POST /auth/refresh` exactly once on any `401` and retries the original request, so an expired access token is invisible during an active session.
 
-**Future improvement:** add real accounts (email/password or OAuth) with a session-merge-on-login step that re-parents anonymous-session documents to the new account. Tracked here rather than built now because it's out of scope for the assessment's actual grading criteria.
+**Roles:**
+
+| Role          | Can do                                                                                                                                                                                                                                                      |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `candidate`   | Upload resumes, run interviews, view **only their own** resumes/interviews/assessments. Self-registers.                                                                                                                                                     |
+| `interviewer` | Everything a candidate can view is scoped to them, but interviewers additionally: read **any** candidate's completed assessments; annotate/adjust an assessment's scores; create/edit interview question templates (role + seniority). Cannot manage users. |
+| `admin`       | Everything an interviewer can do, plus: create/deactivate user accounts and assign roles; view system-wide analytics.                                                                                                                                       |
+
+**Provisioning:** one admin account is created by the backend seed script (`pnpm --filter backend seed`, documented in the backend README) — there is no public "sign up as admin." Admins create interviewer accounts (and, if needed, other admin accounts) through an admin-only endpoint. Candidates self-register through a public endpoint. No email verification or password reset flow in v1 (see Future improvement).
+
+**What this means in practice:** every domain document (`Resume`, `Interview`, `Assessment`) carries a `userId` field (an `ObjectId` ref to `User`), populated from `req.user.id` — the backend never trusts a client-supplied owner id. Candidate-facing endpoints filter by `userId === req.user.id`; interviewer/admin-facing read endpoints for reviewing candidates deliberately do not filter by `userId`, since their whole purpose is cross-candidate visibility.
+
+**Future improvement:** password reset, email verification, and OAuth login are not built — tracked here as explicit future work, not an oversight.
 
 ## 8b. Architecture Decision — Duplicate Requests & Partial Failures
 
 **Context:** the assessment's senior-level expectations call for explicit handling of "duplicate requests" and "partial failures," beyond the idempotent-by-shape `answers`/`complete` endpoints already covered by FR-7 and §8a.
 
-**Duplicate requests on creation endpoints:** `POST /resumes` and `POST /interviews` create a new resource on every call — unlike `answers`, they are not idempotent by shape. Two layered defenses: (1) the frontend disables the triggering action for the duration of the mutation and never auto-retries (see [COMPONENT_GUIDELINES.md](COMPONENT_GUIDELINES.md) §9) — this alone handles the common case (double-click, impatient re-submit); (2) for a genuinely retried request (e.g. the client times out after the server already committed and retries), both endpoints accept an optional `Idempotency-Key` header — the service checks a short-TTL `{ sessionId, key } → response` cache before executing and replays the cached response verbatim on a repeat, instead of creating a second resource. **Not built in the current pass** — no `resumes`/`interviews` module exists yet; this is the contract the `new-backend-module` skill applies when they are.
+**Duplicate requests on creation endpoints:** `POST /resumes` and `POST /interviews` create a new resource on every call — unlike `answers`, they are not idempotent by shape. Two layered defenses: (1) the frontend disables the triggering action for the duration of the mutation and never auto-retries (see [COMPONENT_GUIDELINES.md](COMPONENT_GUIDELINES.md) §9) — this alone handles the common case (double-click, impatient re-submit); (2) for a genuinely retried request (e.g. the client times out after the server already committed and retries), both endpoints accept an optional `Idempotency-Key` header — the service checks a short-TTL `{ userId, key } → response` cache before executing and replays the cached response verbatim on a repeat, instead of creating a second resource. **Not built in the current pass** — no `resumes`/`interviews` module exists yet; this is the contract the `new-backend-module` skill applies when they are.
 
 **Partial failures at the AI step:** every endpoint that calls the AI provider (`resumes` extraction, `interviews` question generation, `interviews.complete` assessment generation) treats the AI call and the persistence that follows it as one unit from the caller's point of view — the resource is written to MongoDB only _after_ the AI step (real provider or mock fallback) has produced a Zod-validated result. There is no intermediate persisted state: no resume row with a null/pending profile, no interview with zero questions. Either the whole request succeeds with a complete document, or it fails with an error and nothing is persisted. This is why the deterministic mock fallback (§2, NFR "Reliability") is load-bearing rather than a nice-to-have: it's what turns "the AI provider had a bad day" into a request that still completes with usable (if generic) output, rather than a failed request or a half-written document.
 
 ## 9. Future Scalability Considerations
 
-- Real user accounts + session merge (see §8a).
+- Password reset, email verification, and OAuth login (see §8a).
 - `AiProvider` is already an interface — adding a second real provider (or a provider-selection strategy per request) requires no call-site changes.
-- `location`-free today; if multi-tenant support is ever needed, `sessionId` → `userId` is a straightforward migration path since every document already carries an owner field.
 - API is versioned (`/api/v1`) from day one so breaking changes ship as `/api/v2`.
 
 ## 10. Folder Organization

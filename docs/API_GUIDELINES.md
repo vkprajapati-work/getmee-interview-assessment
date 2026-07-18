@@ -9,6 +9,14 @@ Plural nouns, versioned prefix, no trailing slash: `/api/v1/<resource>`. Sub-res
 | Method | Path                              | Purpose                                                                               | Module (planned) |
 | ------ | --------------------------------- | ------------------------------------------------------------------------------------- | ---------------- |
 | GET    | `/api/v1/health`                  | Liveness/readiness probe                                                              | `health` (built) |
+| POST   | `/api/v1/auth/register`           | Candidate self-registration (email/password)                                          | `users` (built)  |
+| POST   | `/api/v1/auth/login`              | Log in (any role); issues the `accessToken` + `refreshToken` cookies                  | `users` (built)  |
+| POST   | `/api/v1/auth/refresh`            | Exchange a valid refresh token for a new, rotated pair (public — see below)           | `users` (built)  |
+| POST   | `/api/v1/auth/logout`             | Revoke the refresh token server-side and clear both cookies                           | `users` (built)  |
+| GET    | `/api/v1/users/me`                | Current authenticated user (any role)                                                 | `users` (built)  |
+| GET    | `/api/v1/users`                   | List users, paginated (admin only)                                                    | `users` (built)  |
+| POST   | `/api/v1/users`                   | Create an interviewer/admin account (admin only)                                      | `users` (built)  |
+| PATCH  | `/api/v1/users/:id`               | Update a user's role/active status (admin only)                                       | `users` (built)  |
 | POST   | `/api/v1/resumes`                 | Upload a resume, extract profile (skills/experience/summary)                          | `resumes`        |
 | PATCH  | `/api/v1/resumes/:id`             | Edit the extracted profile before starting an interview                               | `resumes`        |
 | POST   | `/api/v1/interviews`              | Create a personalised interview session (role, seniority, JD, resumeId → 5 questions) | `interviews`     |
@@ -18,11 +26,15 @@ Plural nouns, versioned prefix, no trailing slash: `/api/v1/<resource>`. Sub-res
 | GET    | `/api/v1/assessments/:id`         | Retrieve a completed assessment                                                       | `assessments`    |
 | GET    | `/api/v1/assessments`             | Paginated history list for the current session                                        | `assessments`    |
 
-All resource endpoints (everything except `/health`) are implicitly scoped to the caller's `sessionId` cookie — see [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) §8a. There is no way to fetch another session's data even with a guessed id.
+All endpoints except `/health`, `POST /auth/register`, `POST /auth/login`, and `POST /auth/refresh` require the `accessToken` JWT cookie (`middlewares/auth.ts`). Candidate-facing resource endpoints (`resumes`, `interviews`, `assessments`) are implicitly scoped to `req.user.id` — see [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) §8a. There is no way for a candidate to fetch another candidate's data even with a guessed id. Interviewer/admin read endpoints for reviewing candidates are deliberately **not** scoped by `userId`, since cross-candidate visibility is their purpose; those routes are instead gated by `requireRole('interviewer', 'admin')`.
+
+**Access/refresh token flow:** `accessToken` is short-lived (15m default) and drives every authorization check; `refreshToken` is long-lived (30d default), opaque (not a JWT), single-use, and revocable. `POST /auth/refresh` authenticates via the `refreshToken` cookie specifically (not `accessToken`) and returns a brand-new pair, rotating (deleting) the one it was given — a replayed refresh token fails exactly like an unknown one. The frontend never prompts the user to re-authenticate just because the access token expired: `apiClient`'s response interceptor calls `/auth/refresh` once on any `401` and retries the original request; only a **failed** refresh (expired/revoked/never-existed refresh token) surfaces as a real logout.
+
+The frontend's `features/auth` (`apps/frontend/src/features/auth`) is the sole consumer of `register`/`login`/`logout`/`users/me`: `ProtectedRoute` gates every authenticated route on `GET /users/me`, redirecting to `/login` on a `401` and rendering an `ErrorState` (not a redirect) for any other failure so an unreachable API is never mistaken for "logged out".
 
 ## Idempotency
 
-`POST /resumes` and `POST /interviews` create a new resource on every call and are not idempotent by shape (unlike `answers`, which upserts). Both accept an optional `Idempotency-Key` header (client-generated UUID); the service checks a short-TTL `{ sessionId, key } → response` cache before executing and replays the cached response verbatim on a repeated key instead of creating a second resource. Full rationale: [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) §8b.
+`POST /resumes` and `POST /interviews` create a new resource on every call and are not idempotent by shape (unlike `answers`, which upserts). Both accept an optional `Idempotency-Key` header (client-generated UUID); the service checks a short-TTL `{ userId, key } → response` cache before executing and replays the cached response verbatim on a repeated key instead of creating a second resource. Full rationale: [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) §8b.
 
 ## Success Envelope
 
@@ -57,6 +69,8 @@ Paginated success adds `meta`:
 | ------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------- |
 | `VALIDATION_ERROR`  | 400         | Request body/params/query failed Zod validation                                                                   |
 | `BAD_REQUEST`       | 400         | Malformed request that isn't a schema validation failure                                                          |
+| `UNAUTHORIZED`      | 401         | Missing/invalid/expired `accessToken` cookie                                                                      |
+| `FORBIDDEN`         | 403         | Authenticated, but the caller's role isn't allowed to perform this action                                         |
 | `NOT_FOUND`         | 404         | Resource, or route, doesn't exist                                                                                 |
 | `CONFLICT`          | 409         | Duplicate-key or state-conflict (e.g. completing an already-completed interview)                                  |
 | `PAYLOAD_TOO_LARGE` | 413         | Resume upload exceeds `MAX_UPLOAD_SIZE_BYTES`                                                                     |
@@ -83,6 +97,8 @@ Paginated success adds `meta`:
 | 200     | Successful GET/PATCH/POST that doesn't create a new resource            |
 | 201     | Successful POST that creates a new resource (`/resumes`, `/interviews`) |
 | 400     | Validation/bad request                                                  |
+| 401     | Missing/invalid/expired auth cookie                                     |
+| 403     | Authenticated but role not permitted                                    |
 | 404     | Not found                                                               |
 | 409     | Conflict (e.g. double-complete)                                         |
 | 413     | Payload too large                                                       |
