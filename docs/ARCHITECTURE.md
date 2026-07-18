@@ -8,7 +8,7 @@
 flowchart LR
     Browser["Browser SPA\n(React + Vite)"] -->|"HTTPS, credentials: include"| API["Express API\n/api/v1"]
     API --> Mongo[("MongoDB")]
-    API --> AI["AiProvider\n(Mock | Anthropic)"]
+    API --> AI["AiProvider\n(Mock | Gemini)"]
     API -->|"resume bytes"| Storage[("Local file storage\nuploads/")]
 ```
 
@@ -61,7 +61,7 @@ apps/backend/src/
   config/        env.ts (Zod-validated, only sanctioned way to read config), logger.ts
   database/      mongoose.ts (connect/disconnect)
   errors/        AppError hierarchy + error-mapper.ts (normalizes any thrown value)
-  middlewares/   error-handler, not-found, request-logger, validateRequest, (session, once interviews exist)
+  middlewares/   error-handler, not-found, request-logger, validateRequest, auth, require-role
   modules/<name>/  <name>.routes.ts → controller → service → repository → model.ts, + types/validation, + index.ts barrel
   routes/        createApiRouter() — mounts every module under /api/v1
   shared/        api-response.ts (envelope builders), errors.ts (re-export surface for module code)
@@ -77,14 +77,22 @@ apps/backend/src/
 | `repository` | Mongoose access only, `.lean()` for reads                       | Contain business logic                |
 | `model`      | Schema, indexes, validation at the persistence layer            | Import from routes/controller/service |
 
+## Auth Layer
+
+`modules/users/` owns two collections: `User` (`email`, `passwordHash`, `role: 'candidate' | 'interviewer' | 'admin'`) and `RefreshToken` (`userId`, `tokenHash`, `expiresAt`, TTL-indexed) — a deliberate one-module-two-collections exception to "each module owns one collection," since a refresh token is purely an auth-session artifact of `User`, not an independent domain concept. It exposes two route files: `auth.routes.ts` — `POST /auth/register` (candidate self-service), `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout` — mounted publicly, before the global auth middleware; and `users.routes.ts` — `GET /users/me` (any authenticated role), `GET /users` / `POST /users` / `PATCH /users/:id` (admin only) — mounted after it.
+
+Passwords are hashed with `bcryptjs`. On register/login/refresh, `modules/users/jwt.ts` signs a short-lived (`ACCESS_TOKEN_EXPIRES_IN`, default 15m) `jsonwebtoken` **access token** stored in an `httpOnly` `accessToken` cookie, and `modules/users/refresh-token.ts` generates a long-lived (`REFRESH_TOKEN_COOKIE_MAX_AGE`, default 30d), opaque, high-entropy **refresh token** — never a JWT, so it's directly revocable — stored in a separate `httpOnly` `refreshToken` cookie; only its SHA-256 hash is ever persisted. `middlewares/auth.ts` verifies the access token on every request except `/health` and the public `/auth/*` routes, attaching `req.user = { id, role, email }`; `middlewares/require-role.ts` gates routes to specific roles (e.g. `requireRole('admin')`).
+
+`POST /auth/refresh` exchanges a valid refresh token for a brand-new access+refresh pair, **rotating** it: the presented token is deleted the moment it's looked up, valid or not, so each refresh token is single-use — a replayed (stolen-and-reused) token fails just like an unknown one. `POST /auth/logout` reads the refresh-token cookie and deletes that record too, so logout actually revokes server-side state rather than just clearing client cookies. The frontend's `lib/api-client.ts` calls `/auth/refresh` transparently and retries exactly once whenever any request comes back `401`, so the short access-token lifetime never surfaces as an extra login prompt during an active session. Full rationale and the role/permission table: [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) §8a.
+
 ## AI Provider Layer
 
-`modules/ai/ai-provider.ts` defines the `AiProvider` interface (`extractResumeProfile`, `generateQuestions`, `generateAssessment`). `mock-ai-provider.ts` (default) and `anthropic-ai-provider.ts` (opt-in via `AI_PROVIDER=anthropic`) both implement it. Every service that calls a provider validates the returned shape with Zod before persisting it, and falls back to the mock provider's deterministic output if the real provider throws or returns something invalid — this is what makes "deterministic fallback behaviour for provider failures" true rather than aspirational.
+`modules/ai/ai-provider.ts` defines the `AiProvider` interface (`extractResumeProfile`, `generateQuestions`, `generateAssessment`); `ai.schemas.ts` defines the Zod schemas (and inferred types) every provider must return. `mock-ai-provider.ts` (default, deterministic, zero dependencies) and `gemini-ai-provider.ts` (opt-in via `AI_PROVIDER=gemini`, calls the Gemini REST API directly via `fetch` — no SDK) both implement the interface. `get-ai-provider.ts` is the only place call sites should obtain a provider from: `getAiProvider()` returns the mock directly when `AI_PROVIDER=mock`, or wraps the real provider in `createFallbackProvider()` otherwise. That wrapper validates the real provider's output against the Zod schemas and catches any failure (network error, timeout, invalid shape), falling back to the mock provider's deterministic output instead of failing the request — this is what makes "deterministic fallback behaviour for provider failures" true rather than aspirational.
 
 ## Data Flow / Request Lifecycle
 
 1. Request hits `bootstrap` middleware chain: `helmet → cors → compression → hpp → mongo-sanitize → rate-limit → body parsers → cookie-parser → request-logger`.
-2. Router dispatches to a module's `routes.ts`, which chains `validateRequest(schema) → asyncHandler(controllerFn)` (auth/session middleware inserted here once the `interviews` module scopes documents by `sessionId`).
+2. `createApiRouter()` mounts `/health` and the public `/auth/register` + `/auth/login` + `/auth/refresh` routes first, then `authMiddleware` (`middlewares/auth.ts`) once for every route mounted after it — it verifies the (short-lived) access-token JWT from the `accessToken` cookie and attaches `req.user`, throwing `UnauthorizedError` if missing/invalid/expired. On the frontend, a `401` here triggers exactly one silent `POST /auth/refresh` + retry before the caller ever sees the failure — see the Auth Layer section. Role-gated routes additionally chain `requireRole(...)`. Every module's `routes.ts` then chains `validateRequest(schema) → asyncHandler(controllerFn)`.
 3. Controller calls the service, wraps the result in `createSuccessResponse`/`createPaginatedResponse`, sets the status code.
 4. Any thrown error — an explicit `AppError`, a Zod error, a Mongoose error, or anything unexpected — is caught by `asyncHandler` and forwarded to the single `errorHandler` middleware, which normalizes it via `mapErrorToHttpResponse` and returns the standard error envelope.
 
