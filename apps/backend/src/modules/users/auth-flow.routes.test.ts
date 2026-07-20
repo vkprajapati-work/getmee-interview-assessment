@@ -16,12 +16,12 @@ describe('auth + role-based access (integration)', () => {
   const password = 'password123';
   const candidateEmail = `candidate-${suffix}@example.com`;
   const adminEmail = `admin-${suffix}@example.com`;
-  const interviewerEmail = `interviewer-${suffix}@example.com`;
+  const secondAdminEmail = `second-admin-${suffix}@example.com`;
 
   let candidateCookie = '';
   let candidateRefreshCookie = '';
   let adminCookie = '';
-  let interviewerId = '';
+  let secondAdminId = '';
 
   beforeAll(async () => {
     await connectToDatabase();
@@ -162,22 +162,22 @@ describe('auth + role-based access (integration)', () => {
     expect(response.body.meta).toMatchObject({ page: 1, limit: 10 });
   });
 
-  it('allows an admin to create an interviewer account', async () => {
+  it('allows an admin to create another admin account', async () => {
     const response = await request(app).post('/api/v1/users').set('Cookie', adminCookie).send({
-      name: 'Test Interviewer',
-      email: interviewerEmail,
+      name: 'Test Second Admin',
+      email: secondAdminEmail,
       password,
-      role: 'interviewer',
+      role: 'admin',
     });
 
     expect(response.status).toBe(201);
-    expect(response.body.data.role).toBe('interviewer');
-    interviewerId = response.body.data.id;
+    expect(response.body.data.role).toBe('admin');
+    secondAdminId = response.body.data.id;
   });
 
   it('allows an admin to deactivate a user', async () => {
     const response = await request(app)
-      .patch(`/api/v1/users/${interviewerId}`)
+      .patch(`/api/v1/users/${secondAdminId}`)
       .set('Cookie', adminCookie)
       .send({ isActive: false });
 

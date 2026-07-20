@@ -64,9 +64,9 @@ apps/backend/src/
   middlewares/   error-handler, not-found, request-logger, validateRequest, auth, require-role
   modules/<name>/  <name>.routes.ts → controller → service → repository → model.ts, + types/validation, + index.ts barrel
   routes/        createApiRouter() — mounts every module under /api/v1
-  shared/        api-response.ts (envelope builders), errors.ts (re-export surface for module code)
+  shared/        api-response.ts (envelope builders), errors.ts (re-export surface for module code), validation.ts (objectIdSchema)
   types/         express.d.ts (Request augmentation)
-  utils/         asyncHandler and other cross-module helpers
+  utils/         asyncHandler, idempotency-cache.ts, and other cross-module helpers
 ```
 
 | Layer        | Responsibility                                                  | Must never                            |
@@ -79,7 +79,7 @@ apps/backend/src/
 
 ## Auth Layer
 
-`modules/users/` owns two collections: `User` (`email`, `passwordHash`, `role: 'candidate' | 'interviewer' | 'admin'`) and `RefreshToken` (`userId`, `tokenHash`, `expiresAt`, TTL-indexed) — a deliberate one-module-two-collections exception to "each module owns one collection," since a refresh token is purely an auth-session artifact of `User`, not an independent domain concept. It exposes two route files: `auth.routes.ts` — `POST /auth/register` (candidate self-service), `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout` — mounted publicly, before the global auth middleware; and `users.routes.ts` — `GET /users/me` (any authenticated role), `GET /users` / `POST /users` / `PATCH /users/:id` (admin only) — mounted after it.
+`modules/users/` owns two collections: `User` (`email`, `passwordHash`, `role: 'candidate' | 'admin'`) and `RefreshToken` (`userId`, `tokenHash`, `expiresAt`, TTL-indexed) — a deliberate one-module-two-collections exception to "each module owns one collection," since a refresh token is purely an auth-session artifact of `User`, not an independent domain concept. It exposes two route files: `auth.routes.ts` — `POST /auth/register` (candidate self-service), `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout` — mounted publicly, before the global auth middleware; and `users.routes.ts` — `GET /users/me` (any authenticated role), `GET /users` / `POST /users` / `PATCH /users/:id` (admin only) — mounted after it.
 
 Passwords are hashed with `bcryptjs`. On register/login/refresh, `modules/users/jwt.ts` signs a short-lived (`ACCESS_TOKEN_EXPIRES_IN`, default 15m) `jsonwebtoken` **access token** stored in an `httpOnly` `accessToken` cookie, and `modules/users/refresh-token.ts` generates a long-lived (`REFRESH_TOKEN_COOKIE_MAX_AGE`, default 30d), opaque, high-entropy **refresh token** — never a JWT, so it's directly revocable — stored in a separate `httpOnly` `refreshToken` cookie; only its SHA-256 hash is ever persisted. `middlewares/auth.ts` verifies the access token on every request except `/health` and the public `/auth/*` routes, attaching `req.user = { id, role, email }`; `middlewares/require-role.ts` gates routes to specific roles (e.g. `requireRole('admin')`).
 
@@ -88,6 +88,29 @@ Passwords are hashed with `bcryptjs`. On register/login/refresh, `modules/users/
 ## AI Provider Layer
 
 `modules/ai/ai-provider.ts` defines the `AiProvider` interface (`extractResumeProfile`, `generateQuestions`, `generateAssessment`); `ai.schemas.ts` defines the Zod schemas (and inferred types) every provider must return. `mock-ai-provider.ts` (default, deterministic, zero dependencies) and `gemini-ai-provider.ts` (opt-in via `AI_PROVIDER=gemini`, calls the Gemini REST API directly via `fetch` — no SDK) both implement the interface. `get-ai-provider.ts` is the only place call sites should obtain a provider from: `getAiProvider()` returns the mock directly when `AI_PROVIDER=mock`, or wraps the real provider in `createFallbackProvider()` otherwise. That wrapper validates the real provider's output against the Zod schemas and catches any failure (network error, timeout, invalid shape), falling back to the mock provider's deterministic output instead of failing the request — this is what makes "deterministic fallback behaviour for provider failures" true rather than aspirational.
+
+## Resumes Module
+
+`modules/resumes/` owns the `Resume` collection (`userId`, `originalFilename`, `storagePath`, `mimeType`, `fileSizeBytes`, `profile: { summary, skills, experience }` — the same shape `modules/ai` defines, reused directly rather than duplicated). Gated entirely to `requireRole('candidate')`; every read/write is additionally scoped by `userId` at the query level (`findOne({ _id, userId })`), so a non-owner lookup returns `null` → `404`, never another candidate's data.
+
+`POST /resumes` pipeline, each step throwing before anything is persisted if it fails:
+
+1. `file-validation.ts` — `detectAndValidateFileType()` sniffs the upload's actual bytes via `file-type`; only a real PDF or DOCX passes, regardless of the client's declared `Content-Type` or filename.
+2. `text-extraction.ts` — `extractResumeText()` pulls plain text via `pdf-parse` (PDF) or `mammoth` (DOCX).
+3. The extracted text goes to `getAiProvider().extractResumeProfile()` (see AI Provider Layer above); the result is re-validated with `resumeProfileSchema` before it's trusted.
+4. Only now — after every validation step has passed — does anything get written: `file-storage.ts` saves the raw bytes to local disk under `LOCAL_STORAGE_ROOT`, named from a generated UUID (never the client's filename, so nothing can path-traverse), then the Mongo document is created. If the Mongo write fails, the just-saved file is deleted (best-effort) so a partial failure doesn't leave an orphaned file with no corresponding record.
+
+`POST /resumes` supports the optional `Idempotency-Key` header per docs/PROJECT_CONTEXT.md §8b, backed by `utils/idempotency-cache.ts` (a generic, constructor-injected, in-memory `{ userId, key } → response` cache with a short TTL — shared by any module that needs this same non-upsert-creation contract). Multer (`memoryStorage`, `limits.fileSize` from `MAX_UPLOAD_SIZE_BYTES`) buffers the upload in memory so content-sniffing happens before anything touches disk; a `multer.MulterError` (e.g. `LIMIT_FILE_SIZE`) is mapped to the standard error envelope in `errors/error-mapper.ts`, same as any other thrown error.
+
+## Interviews & Assessments Modules
+
+Two modules, tightly coupled by one action: `modules/interviews/` owns the `Interview` collection (`userId`, `resumeId`, `targetRole`, `seniority`, `jobDescription?`, `questions` — subdocuments with their own `_id`, used as `questionId` — `answers`, `status: 'in_progress' | 'completed'`, `assessmentId?`); `modules/assessments/` owns the `Assessment` collection (the scored result, keyed 1:1 to an interview via a unique index on `interviewId`). Both are gated to `requireRole('candidate')` and scoped by `userId` at the query level, same pattern as `resumes` — there is no cross-candidate read path (an `interviewer` role was scoped and briefly built for this, then deliberately removed — see docs/PROJECT_CONTEXT.md §8a).
+
+`POST /interviews` calls `ResumesService.getById(resumeId, userId)` (imported from `modules/resumes`) rather than reaching into that module's repository directly — a 404 there means "not found or not yours," exactly like every other ownership check. The fetched resume's `profile` goes to `getAiProvider().generateQuestions()`; the result is re-validated with `generatedQuestionsSchema` (exactly 5 questions) before anything is persisted, same "AI step and persistence are one unit" discipline as `resumes`. `POST /interviews` also supports `Idempotency-Key`.
+
+`POST /interviews/:id/answers` upserts by `(interviewId, questionId)`: the service fetches the interview, rejects a `questionId` that doesn't belong to it (404) or an attempt to answer after completion (409), then replaces the whole (small, ≤5-item) `answers` array in one update — simpler and just as correct as targeted MongoDB array-filter updates for an array this size.
+
+`POST /interviews/:id/complete` is the one place this codebase deliberately writes _before_ its AI step succeeds — see docs/PROJECT_CONTEXT.md §8b for the full reasoning: `InterviewsRepository.claimForCompletion()` atomically flips `status: in_progress → completed` in a single `findOneAndUpdate`, so only one concurrent request can win it (a second gets `409`); only then does the service call `AssessmentsService.createForInterview()` (cross-module, same pattern as the resume lookup) to actually generate and persist the assessment. If that fails, `revertToInProgress()` undoes the claim so the interview isn't left `completed` with nothing to show for it. The endpoint returns the newly created assessment directly, not the interview, so the frontend can render results without a second round trip.
 
 ## Data Flow / Request Lifecycle
 

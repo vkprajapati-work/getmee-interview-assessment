@@ -6,27 +6,28 @@ Plural nouns, versioned prefix, no trailing slash: `/api/v1/<resource>`. Sub-res
 
 ## Endpoint Map
 
-| Method | Path                              | Purpose                                                                               | Module (planned) |
-| ------ | --------------------------------- | ------------------------------------------------------------------------------------- | ---------------- |
-| GET    | `/api/v1/health`                  | Liveness/readiness probe                                                              | `health` (built) |
-| POST   | `/api/v1/auth/register`           | Candidate self-registration (email/password)                                          | `users` (built)  |
-| POST   | `/api/v1/auth/login`              | Log in (any role); issues the `accessToken` + `refreshToken` cookies                  | `users` (built)  |
-| POST   | `/api/v1/auth/refresh`            | Exchange a valid refresh token for a new, rotated pair (public — see below)           | `users` (built)  |
-| POST   | `/api/v1/auth/logout`             | Revoke the refresh token server-side and clear both cookies                           | `users` (built)  |
-| GET    | `/api/v1/users/me`                | Current authenticated user (any role)                                                 | `users` (built)  |
-| GET    | `/api/v1/users`                   | List users, paginated (admin only)                                                    | `users` (built)  |
-| POST   | `/api/v1/users`                   | Create an interviewer/admin account (admin only)                                      | `users` (built)  |
-| PATCH  | `/api/v1/users/:id`               | Update a user's role/active status (admin only)                                       | `users` (built)  |
-| POST   | `/api/v1/resumes`                 | Upload a resume, extract profile (skills/experience/summary)                          | `resumes`        |
-| PATCH  | `/api/v1/resumes/:id`             | Edit the extracted profile before starting an interview                               | `resumes`        |
-| POST   | `/api/v1/interviews`              | Create a personalised interview session (role, seniority, JD, resumeId → 5 questions) | `interviews`     |
-| GET    | `/api/v1/interviews/:id`          | Load or resume an interview (questions + saved answers + position)                    | `interviews`     |
-| POST   | `/api/v1/interviews/:id/answers`  | Save an answer — upsert by `(interviewId, questionId)`, safely idempotent             | `interviews`     |
-| POST   | `/api/v1/interviews/:id/complete` | Complete the session, generate the assessment (guarded against double-submit)         | `interviews`     |
-| GET    | `/api/v1/assessments/:id`         | Retrieve a completed assessment                                                       | `assessments`    |
-| GET    | `/api/v1/assessments`             | Paginated history list for the current session                                        | `assessments`    |
+| Method | Path                              | Purpose                                                                               | Module (planned)      |
+| ------ | --------------------------------- | ------------------------------------------------------------------------------------- | --------------------- |
+| GET    | `/api/v1/health`                  | Liveness/readiness probe                                                              | `health` (built)      |
+| POST   | `/api/v1/auth/register`           | Candidate self-registration (email/password)                                          | `users` (built)       |
+| POST   | `/api/v1/auth/login`              | Log in (any role); issues the `accessToken` + `refreshToken` cookies                  | `users` (built)       |
+| POST   | `/api/v1/auth/refresh`            | Exchange a valid refresh token for a new, rotated pair (public — see below)           | `users` (built)       |
+| POST   | `/api/v1/auth/logout`             | Revoke the refresh token server-side and clear both cookies                           | `users` (built)       |
+| GET    | `/api/v1/users/me`                | Current authenticated user (any role)                                                 | `users` (built)       |
+| GET    | `/api/v1/users`                   | List users, paginated (admin only)                                                    | `users` (built)       |
+| POST   | `/api/v1/users`                   | Create an additional admin account (admin only)                                       | `users` (built)       |
+| PATCH  | `/api/v1/users/:id`               | Update a user's role/active status (admin only)                                       | `users` (built)       |
+| POST   | `/api/v1/resumes`                 | Upload a resume, extract profile (skills/experience/summary)                          | `resumes` (built)     |
+| GET    | `/api/v1/resumes/:id`             | Retrieve a resume (owner only) — supports refreshing mid profile-review               | `resumes` (built)     |
+| PATCH  | `/api/v1/resumes/:id`             | Edit the extracted profile before starting an interview                               | `resumes` (built)     |
+| POST   | `/api/v1/interviews`              | Create a personalised interview session (role, seniority, JD, resumeId → 5 questions) | `interviews` (built)  |
+| GET    | `/api/v1/interviews/:id`          | Load or resume an interview (questions + saved answers + position)                    | `interviews` (built)  |
+| POST   | `/api/v1/interviews/:id/answers`  | Save an answer — upsert by `(interviewId, questionId)`, safely idempotent             | `interviews` (built)  |
+| POST   | `/api/v1/interviews/:id/complete` | Complete the session, generate the assessment (guarded against double-submit)         | `interviews` (built)  |
+| GET    | `/api/v1/assessments/:id`         | Retrieve a completed assessment                                                       | `assessments` (built) |
+| GET    | `/api/v1/assessments`             | Paginated history list for the current candidate                                      | `assessments` (built) |
 
-All endpoints except `/health`, `POST /auth/register`, `POST /auth/login`, and `POST /auth/refresh` require the `accessToken` JWT cookie (`middlewares/auth.ts`). Candidate-facing resource endpoints (`resumes`, `interviews`, `assessments`) are implicitly scoped to `req.user.id` — see [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) §8a. There is no way for a candidate to fetch another candidate's data even with a guessed id. Interviewer/admin read endpoints for reviewing candidates are deliberately **not** scoped by `userId`, since cross-candidate visibility is their purpose; those routes are instead gated by `requireRole('interviewer', 'admin')`.
+All endpoints except `/health`, `POST /auth/register`, `POST /auth/login`, and `POST /auth/refresh` require the `accessToken` JWT cookie (`middlewares/auth.ts`). Resource endpoints (`resumes`, `interviews`, `assessments`) are candidate-only and implicitly scoped to `req.user.id` — see [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) §8a. There is no way for a candidate to fetch another candidate's data even with a guessed id, and no cross-candidate read path for any role — `admin` manages user accounts, not candidate data.
 
 **Access/refresh token flow:** `accessToken` is short-lived (15m default) and drives every authorization check; `refreshToken` is long-lived (30d default), opaque (not a JWT), single-use, and revocable. `POST /auth/refresh` authenticates via the `refreshToken` cookie specifically (not `accessToken`) and returns a brand-new pair, rotating (deleting) the one it was given — a replayed refresh token fails exactly like an unknown one. The frontend never prompts the user to re-authenticate just because the access token expired: `apiClient`'s response interceptor calls `/auth/refresh` once on any `401` and retries the original request; only a **failed** refresh (expired/revoked/never-existed refresh token) surfaces as a real logout.
 
@@ -34,7 +35,11 @@ The frontend's `features/auth` (`apps/frontend/src/features/auth`) is the sole c
 
 ## Idempotency
 
-`POST /resumes` and `POST /interviews` create a new resource on every call and are not idempotent by shape (unlike `answers`, which upserts). Both accept an optional `Idempotency-Key` header (client-generated UUID); the service checks a short-TTL `{ userId, key } → response` cache before executing and replays the cached response verbatim on a repeated key instead of creating a second resource. Full rationale: [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) §8b.
+`POST /resumes` and `POST /interviews` create a new resource on every call and are not idempotent by shape (unlike `answers`, which upserts). Both accept an optional `Idempotency-Key` header (client-generated UUID); the service checks a short-TTL `{ userId, key } → response` cache before executing and replays the cached response verbatim on a repeated key instead of creating a second resource. Both `resumes` and `interviews` implement this today, sharing the same `utils/idempotency-cache.ts` (an in-memory `Map` with a 5-minute TTL — adequate for a single-instance deployment; a multi-instance deployment would need a shared store like Redis instead). Full rationale: [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) §8b.
+
+**Resumes:** `POST /resumes` is `multipart/form-data` with a single `resume` field — candidate-only (`requireRole('candidate')`). The upload is validated by sniffing its actual byte content (`file-type`), never the client-supplied `Content-Type` or filename; only PDF and DOCX are accepted. Text is extracted (`pdf-parse` / `mammoth`) and passed to the `AiProvider` for structured extraction; the AI call and the Mongo write are treated as one unit — nothing is persisted until a Zod-validated profile exists (see §8b). The raw file is stored on local disk under `LOCAL_STORAGE_ROOT`, named from a generated UUID (never the client's original filename); `storagePath` is never exposed in API responses.
+
+**Interviews & assessments:** all four `interviews` routes and both `assessments` routes are candidate-only (`requireRole('candidate')`) and scoped to `req.user.id`, with no cross-candidate read path for any role (see §8a — an `interviewer` role for exactly this was scoped, built, and deliberately removed). `POST /interviews` reads the given `resumeId` through `ResumesService.getById()` (so a resume that doesn't exist, or isn't this candidate's own, is a `404` here too) before generating 5 questions via the `AiProvider`; it supports `Idempotency-Key` the same way `POST /resumes` does. `POST /interviews/:id/complete` is guarded against a double-submit with an atomic claim (`status: in_progress → completed` in one `findOneAndUpdate`, not a read-then-write) — a second concurrent call gets `409 CONFLICT` instead of racing the first; if assessment generation fails after the claim succeeds, the claim is rolled back to `in_progress` rather than leaving the interview `completed` with no assessment. `POST /interviews/:id/complete` returns the newly created assessment directly (not just the updated interview), so the frontend can render results without an extra round trip.
 
 ## Success Envelope
 

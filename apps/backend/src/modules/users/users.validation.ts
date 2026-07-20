@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { objectIdSchema } from '../../shared/validation.js';
 import { USER_ROLES } from './users.types.js';
 
 export const userRoleSchema = z.enum(USER_ROLES);
@@ -33,7 +34,7 @@ export const createUserSchema = {
 
 export const updateUserSchema = {
   params: z.object({
-    id: z.string().regex(/^[0-9a-fA-F]{24}$/, 'Invalid user id'),
+    id: objectIdSchema,
   }),
   body: z
     .object({

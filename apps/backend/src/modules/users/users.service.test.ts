@@ -338,19 +338,19 @@ describe('UsersService', () => {
   });
 
   describe('createUser (admin action)', () => {
-    it('creates an interviewer account', async () => {
+    it('creates another admin account', async () => {
       const { fakeRepo } = buildFakeRepo();
       const { fakeRefreshTokenRepo } = buildFakeRefreshTokenRepo();
       const service = new UsersService(fakeRepo, fakeRefreshTokenRepo);
 
       const user = await service.createUser({
-        name: 'Ivy Interviewer',
+        name: 'Ivy Admin',
         email: 'ivy@example.com',
         password: 'password123',
-        role: 'interviewer',
+        role: 'admin',
       });
 
-      expect(user.role).toBe('interviewer');
+      expect(user.role).toBe('admin');
     });
   });
 
@@ -370,10 +370,10 @@ describe('UsersService', () => {
         },
         {
           _id: new Types.ObjectId(),
-          name: 'Interviewer One',
+          name: 'Admin One',
           email: 'i1@example.com',
           passwordHash,
-          role: 'interviewer',
+          role: 'admin',
           isActive: true,
           createdAt: new Date(),
           updatedAt: new Date(),
@@ -382,7 +382,7 @@ describe('UsersService', () => {
       const { fakeRefreshTokenRepo } = buildFakeRefreshTokenRepo();
       const service = new UsersService(fakeRepo, fakeRefreshTokenRepo);
 
-      const result = await service.listUsers({ page: 1, limit: 10, role: 'interviewer' });
+      const result = await service.listUsers({ page: 1, limit: 10, role: 'admin' });
 
       expect(result.total).toBe(1);
       expect(result.items[0]?.email).toBe('i1@example.com');
