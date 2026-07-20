@@ -1,4 +1,5 @@
 export { createFallbackProvider, getAiProvider } from './get-ai-provider.js';
+export { MockAiProvider } from './mock-ai-provider.js';
 export type {
   AiProvider,
   AssessmentInput,

@@ -1,7 +1,14 @@
 import { ZodError } from 'zod';
 import mongoose from 'mongoose';
+import multer from 'multer';
 import { env } from '../config/env.js';
-import { AppError, BadRequestError, ConflictError, ValidationError } from './app-error.js';
+import {
+  AppError,
+  BadRequestError,
+  ConflictError,
+  PayloadTooLargeError,
+  ValidationError,
+} from './app-error.js';
 
 interface MappedError {
   statusCode: number;
@@ -51,6 +58,14 @@ export const mapErrorToHttpResponse = (error: unknown): MappedError => {
 
   if (isMongoDuplicateKeyError(error)) {
     const mapped = new ConflictError('A record with these details already exists');
+    return { statusCode: mapped.statusCode, error: mapped };
+  }
+
+  if (error instanceof multer.MulterError) {
+    const mapped =
+      error.code === 'LIMIT_FILE_SIZE'
+        ? new PayloadTooLargeError('File exceeds the maximum upload size')
+        : new BadRequestError(`Upload error: ${error.message}`);
     return { statusCode: mapped.statusCode, error: mapped };
   }
 
