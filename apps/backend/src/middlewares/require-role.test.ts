@@ -26,9 +26,9 @@ describe('requireRole', () => {
   });
 
   it('calls next with no error when the role is allowed', () => {
-    const middleware = requireRole('admin', 'interviewer');
+    const middleware = requireRole('admin', 'candidate');
     const req = {
-      user: { id: '1', role: 'interviewer', email: 'a@example.com' },
+      user: { id: '1', role: 'candidate', email: 'a@example.com' },
     } as unknown as Request;
     const next = jest.fn();
 

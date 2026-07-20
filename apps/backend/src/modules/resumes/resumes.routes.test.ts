@@ -21,21 +21,21 @@ describe('resumes (integration)', () => {
   const password = 'password123';
   const candidateEmail = `resume-candidate-${suffix}@example.com`;
   const otherCandidateEmail = `resume-other-${suffix}@example.com`;
-  const interviewerEmail = `resume-interviewer-${suffix}@example.com`;
+  const adminEmail = `resume-admin-${suffix}@example.com`;
   const pdf = buildMinimalPdf('Jane Doe Senior Frontend Engineer React TypeScript');
 
   let candidateCookie = '';
   let otherCandidateCookie = '';
-  let interviewerCookie = '';
+  let adminCookie = '';
   let resumeId = '';
 
   beforeAll(async () => {
     await connectToDatabase();
     await UserModel.create({
-      name: 'Test Interviewer',
-      email: interviewerEmail,
+      name: 'Test Admin',
+      email: adminEmail,
       passwordHash: await hashPassword(password),
-      role: 'interviewer',
+      role: 'admin',
     });
 
     const candidateLogin = await request(app)
@@ -49,11 +49,10 @@ describe('resumes (integration)', () => {
     otherCandidateCookie =
       getSetCookies(otherLogin).find((c) => c.startsWith('accessToken=')) ?? '';
 
-    const interviewerLogin = await request(app)
+    const adminLogin = await request(app)
       .post('/api/v1/auth/login')
-      .send({ email: interviewerEmail, password });
-    interviewerCookie =
-      getSetCookies(interviewerLogin).find((c) => c.startsWith('accessToken=')) ?? '';
+      .send({ email: adminEmail, password });
+    adminCookie = getSetCookies(adminLogin).find((c) => c.startsWith('accessToken=')) ?? '';
   }, 30000);
 
   afterAll(async () => {
@@ -78,10 +77,10 @@ describe('resumes (integration)', () => {
     expect(response.status).toBe(401);
   });
 
-  it('forbids an interviewer from uploading a resume', async () => {
+  it('forbids an admin from uploading a resume', async () => {
     const response = await request(app)
       .post('/api/v1/resumes')
-      .set('Cookie', interviewerCookie)
+      .set('Cookie', adminCookie)
       .attach('resume', pdf, { filename: 'resume.pdf', contentType: 'application/pdf' });
 
     expect(response.status).toBe(403);

@@ -1,6 +1,6 @@
 import type { Location } from 'react-router-dom';
 
-export const USER_ROLES = ['candidate', 'interviewer', 'admin'] as const;
+export const USER_ROLES = ['candidate', 'admin'] as const;
 export type UserRole = (typeof USER_ROLES)[number];
 
 export interface PublicUser {

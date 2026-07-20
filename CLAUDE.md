@@ -5,13 +5,13 @@ Full-stack AI interview practice app: resume upload → profile review → perso
 **Current state:** the entire candidate-facing backend flow is built. `apps/backend` boots a real Express app with the full cross-cutting plumbing (Zod-validated env, Winston logging, the `AppError` hierarchy + central error handler, the standard success/error envelope, security middleware) and six modules:
 
 - `health` — `GET /api/v1/health` reports `status`/`uptimeSeconds`/`mongoConnected`.
-- `users` — real accounts (`candidate`/`interviewer`/`admin`), `bcryptjs` hashing, a two-token session (short-lived JWT access token + long-lived opaque single-use revocable refresh token, both `httpOnly` cookies, rotated on `POST /auth/refresh`, revoked on logout), `middlewares/auth.ts`+`require-role.ts` gating every route except `/health` and the public `/auth/*` endpoints, a seed script for one demo admin.
+- `users` — real accounts (`candidate`/`admin`), `bcryptjs` hashing, a two-token session (short-lived JWT access token + long-lived opaque single-use revocable refresh token, both `httpOnly` cookies, rotated on `POST /auth/refresh`, revoked on logout), `middlewares/auth.ts`+`require-role.ts` gating every route except `/health` and the public `/auth/*` endpoints, a seed script for one demo admin.
 - `ai` — the `AiProvider` interface, deterministic `MockAiProvider` (default), `GeminiAiProvider` (opt-in via `AI_PROVIDER=gemini`, plain REST via `fetch`), `getAiProvider()`/`createFallbackProvider()` falling back to the mock on any real-provider failure.
 - `resumes` — candidate-only, `userId`-scoped upload/get/edit; content-sniffed PDF/DOCX validation (`file-type`, never trusts `Content-Type`/filename); text extraction (`pdf-parse`/`mammoth`) feeding the AI provider; local-disk storage (`LOCAL_STORAGE_ROOT`) with disk/DB rollback on partial failure; `Idempotency-Key`-backed create.
 - `interviews` — candidate-only, `userId`-scoped; `POST /interviews` looks up the resume via `ResumesService` and generates 5 questions through the AI provider; answers upsert by `(interviewId, questionId)`; `POST .../complete` atomically claims `in_progress → completed` (a real `409` on double-submit, not a race) before calling into `assessments`, rolling the claim back if that fails.
 - `assessments` — candidate-only, `userId`-scoped; created via `AssessmentsService.createForInterview()` (called by `interviews`, not directly exposed to POST); `GET /:id` + paginated `GET /` history.
 
-**Not built:** interviewer/admin cross-candidate review, score annotation, question templates, admin analytics (FR-11/12/14 — tracked follow-up, see `docs/PROJECT_CONTEXT.md` §8a, not an oversight).
+**Not built:** admin analytics (FR-12 — tracked follow-up, see `docs/PROJECT_CONTEXT.md` §8a, not an oversight). An `interviewer` role (cross-candidate review, score annotation, question templates) was scoped and briefly built, then deliberately removed rather than shipped half-finished — see §8a.
 
 **Tests:** 66 DB-free unit/route tests passing across all six modules. Two integration suites (auth+role flow, resumes, and now interviews+assessments) need a live MongoDB connection to run and are currently blocked by an Atlas IP-allowlist issue on the dev environment — not a code issue; written and ready to run once that's resolved.
 
@@ -19,7 +19,7 @@ Full-stack AI interview practice app: resume upload → profile review → perso
 
 ## Project overview & business goals
 
-A candidate registers, uploads a resume, picks a target role, answers five AI-personalised interview questions one at a time (with autosave), and gets a scored assessment (overall + relevance/clarity/structure/communication) with strengths, improvement areas, and one improved-answer example, plus a history of past assessments. Interviewers can review any candidate's assessments, annotate/adjust scores, and curate question templates; admins additionally manage users/roles and view system-wide analytics — see the role-based auth decision below. Source requirements: [requirement.pdf](requirement.pdf); full breakdown: [docs/PROJECT_CONTEXT.md](docs/PROJECT_CONTEXT.md).
+A candidate registers, uploads a resume, picks a target role, answers five AI-personalised interview questions one at a time (with autosave), and gets a scored assessment (overall + relevance/clarity/structure/communication) with strengths, improvement areas, and one improved-answer example, plus a history of past assessments. Admins manage user accounts/roles and view system-wide analytics — see the role-based auth decision below. Source requirements: [requirement.pdf](requirement.pdf); full breakdown: [docs/PROJECT_CONTEXT.md](docs/PROJECT_CONTEXT.md).
 
 ## Tech stack
 
@@ -47,7 +47,7 @@ Full trees and dependency rules: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 - **Frontend — feature-based:** each feature owns its api/components/hooks/schemas/types and exports only through `index.ts`. Shared code (`components/ui`, `components/common`, `hooks/`, `lib/`) never imports from features; features never deep-import other features.
 - **Backend — layered modules:** routes hold no logic; controllers never touch the DB; services never touch `req`/`res`/status codes; models own schema and indexes. Every response uses the standard success/error envelope from [docs/API_GUIDELINES.md](docs/API_GUIDELINES.md); all routes live under `/api/v1`.
-- **Role-based auth:** real accounts (`candidate` / `interviewer` / `admin`), a short-lived JWT access token + a long-lived rotating/revocable refresh token, both in `httpOnly` cookies, `middlewares/auth.ts` + `middlewares/require-role.ts`. Candidates see only their own data; interviewers/admins can review across candidates. The frontend silently refreshes on a `401` rather than logging the user out. Extends beyond `requirement.pdf`'s literal ask at the product owner's direction — [docs/PROJECT_CONTEXT.md](docs/PROJECT_CONTEXT.md) §8a.
+- **Role-based auth:** real accounts (`candidate` / `admin`), a short-lived JWT access token + a long-lived rotating/revocable refresh token, both in `httpOnly` cookies, `middlewares/auth.ts` + `middlewares/require-role.ts`. Candidates see only their own data; there is no cross-candidate read path — `admin` manages accounts, not candidate data. The frontend silently refreshes on a `401` rather than logging the user out. Extends beyond `requirement.pdf`'s literal ask at the product owner's direction — [docs/PROJECT_CONTEXT.md](docs/PROJECT_CONTEXT.md) §8a.
 
 ## Standards (digests — canonical versions linked)
 

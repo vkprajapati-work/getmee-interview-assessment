@@ -7,8 +7,7 @@ import { assessmentIdParamsSchema, listAssessmentsQuerySchema } from './assessme
 
 const router = Router();
 
-// Candidate-only for now — interviewer/admin cross-candidate review (FR-11) is a tracked
-// follow-up, not built in this pass. See docs/PROJECT_CONTEXT.md §8a.
+// Candidate-only, scoped to the caller's own assessments. See docs/PROJECT_CONTEXT.md §8a.
 router.use(requireRole('candidate'));
 
 router.get('/', validateRequest(listAssessmentsQuerySchema), asyncHandler(listAssessments));
